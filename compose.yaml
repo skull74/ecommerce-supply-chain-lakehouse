@@ -1,0 +1,15 @@
+name: olist-lakehouse
+
+services:
+  lakehouse:
+    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    working_dir: /work
+    environment:
+      SPARK_LOCAL_IP: 127.0.0.1
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./src:/work/src:ro
+      - ./tests:/work/tests:ro
+      - ./data:/work/data
+    entrypoint: ["/opt/spark/bin/spark-submit", "--master", "local[2]"]
+    command: ["/work/src/pipeline.py", "--raw", "/work/data/raw", "--output", "/work/data"]
