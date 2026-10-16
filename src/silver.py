@@ -1,6 +1,10 @@
+import logging
+
 from pyspark.sql import Window, functions as F
 
 from contracts import TABLES
+
+LOGGER = logging.getLogger(__name__)
 
 
 def cleaned_rows(raw, name, table):
@@ -53,7 +57,7 @@ def cleaned_rows(raw, name, table):
 def write_silver(spark, stage, bronze_counts):
     results = {}
     for name, table in TABLES.items():
-        print(f"Silver {name}: validating {bronze_counts[name]:,} rows", flush=True)
+        LOGGER.info("Silver %s: validating %s rows", name, f"{bronze_counts[name]:,}")
         raw = spark.read.parquet(str(stage / "bronze" / name))
         rows = cleaned_rows(raw, name, table)
         for column, parent in table.references:
@@ -91,9 +95,9 @@ def write_silver(spark, stage, bronze_counts):
             rows.where(F.col("rejection_reason").isNotNull()).select(
                 "_source_file", "rejection_reason", "raw_payload"
             ).write.parquet(str(stage / "quarantine" / name))
-            print(
-                f"Silver {name}: {accepted_count:,} accepted, {rejected_count:,} quarantined",
-                flush=True,
+            LOGGER.info(
+                "Silver %s: %s accepted, %s quarantined",
+                name, f"{accepted_count:,}", f"{rejected_count:,}",
             )
             results[name] = {
                 "accepted": accepted_count,

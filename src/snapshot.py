@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-PIPELINE_VERSION = "1"
+PIPELINE_VERSION = "2"
 
 
 def inventory(raw, required, optional):

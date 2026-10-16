@@ -7,6 +7,7 @@ services:
     environment:
       SPARK_LOCAL_IP: 127.0.0.1
       PYTHONDONTWRITEBYTECODE: "1"
+      LAKEHOUSE_SHUFFLE_PARTITIONS: "${LAKEHOUSE_SHUFFLE_PARTITIONS:-8}"
     volumes:
       - ./src:/work/src:ro
       - ./tests:/work/tests:ro
