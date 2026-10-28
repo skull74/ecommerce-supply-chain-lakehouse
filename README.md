@@ -1,30 +1,37 @@
-# Olist E-Commerce Supply Chain Lakehouse
+# E-Commerce Supply Chain Lakehouse
 
-A PySpark batch pipeline for analyzing merchandise value, recorded payments, and delivery performance in Olist's Brazilian marketplace data. It reconciles source rows through the quality checks and verifies that order-level joins do not multiply financial totals.
+Marketplace teams need order, payment, and delivery metrics that reconcile even when source records contain duplicates or invalid values. This PySpark pipeline processes either public Olist data or a seeded synthetic batch and publishes partitioned Parquet tables for merchandise value, seller delivery performance, and observed customer lifetime value.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    A["Olist CSVs"] --> B["Bronze Parquet"]
-    B --> C["Silver tables"]
-    B --> D["Quarantine"]
+    A["Olist or synthetic CSVs"] --> B["Bronze Parquet"]
+    B --> C["Silver validation and typing"]
+    C --> D["Quarantined rows"]
     C --> E["Gold analytics"]
     E --> F["Snapshot manifest"]
 ```
 
-| Layer | Output and grain |
-| --- | --- |
-| Bronze | One Parquet dataset per input CSV, with source columns retained as strings and a source filename field |
-| Silver | Typed and validated orders, customers, products, sellers, order items, and payments |
-| Quarantine | One record per rejected Silver row, with its source filename, first rejection reason, and original parsed fields as JSON |
-| Gold | `order_economics` at one row per order, `monthly_state_performance` at month and customer state, and `monthly_seller_performance` at month and seller |
+| Gold table | Grain | Measures |
+| --- | --- | --- |
+| `order_economics` | Order | Merchandise, freight, payments, and delivery timing |
+| `monthly_state_performance` | Purchase month and customer state | Delivered merchandise value, recorded payments, and late-delivery rate |
+| `monthly_seller_performance` | Purchase month and seller | Merchandise, freight, and distinct late orders divided by distinct orders with a delivery estimate and actual date |
+| `customer_ltv_history` | Customer and delivered order | Cumulative delivered merchandise value in BRL, ordered by purchase time and order ID |
 
-Order items and payments are aggregated separately before joining them to orders. Merchandise, freight, and recorded payments are separate BRL measures. Delivered merchandise value represents the item value of delivered orders. Late-delivery rates cover delivered orders with both a delivery timestamp and an estimate, using calendar dates. Seller rollups associate a late order with its sellers without attributing fault.
+## Engineering Decisions
 
-## Run with Docker Desktop
+- **Replay and publication.** Hash every input CSV and include the pipeline version in the snapshot ID. Identical inputs reuse the published snapshot. Failed builds leave the last complete snapshot available.
+- **Data quality.** Bronze preserves source fields as strings. Silver enforces types, required fields, unique keys, and references. Quarantine records the source, original parsed fields, and first rejection reason.
+- **Financial reconciliation.** Aggregate items and payments independently before joining to orders. Gold checks order cardinality and reconciles merchandise, freight, and payments with Silver. Merchandise value excludes freight and is distinct from recorded payments.
+- **Analytics layout.** Partition populated Gold tables by purchase month. Compute running customer value with a window over the stable customer ID. Calculate delivery rates only for eligible delivered orders. Seller-level results associate orders with sellers without assigning fault.
 
-From the project folder, fetch the [Olist Brazilian E-Commerce Public Dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce):
+## How to Run
+
+Run from the project folder with Docker Desktop running. The Spark image includes Java and PySpark. Copy `.env.example` to `.env` only if you want to adjust the default shuffle partition count.
+
+### Public Olist data
 
 ```powershell
 py src/fetch_olist.py
@@ -33,36 +40,72 @@ docker compose run --rm lakehouse
 docker compose run --rm lakehouse
 ```
 
-If Kaggle blocks the automated download, download the ZIP from the dataset page and extract the CSVs directly into `data/raw`. The six required CSVs are orders, customers, products, sellers, order items, and payments. Reviews, geolocation, and the category translation are ingested into Bronze when present. Keep the raw CSVs and generated Parquet out of Git.
+If the download is blocked, extract the CSVs from the [Olist dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) into `data/raw`. The six required files cover orders, customers, items, payments, products, and sellers. Reviews, geolocation, and category translations are optional Bronze sources.
 
-The first run publishes `data/snapshots/<snapshot-id>/` and writes `data/latest.json`. Read that snapshot's `manifest.json` for per-table input, accepted, rejected, and output row counts. A replay of identical inputs and pipeline version reuses the same snapshot. A changed input creates a new snapshot. A failed build leaves the latest successful snapshot available.
+### Synthetic data and tests
+
+```powershell
+py -m unittest discover -s tests -p "test_*.py"
+docker compose run --rm lakehouse /work/tests/smoke.py
+py src/generate_synthetic.py
+docker compose run --rm lakehouse /work/src/pipeline.py --raw /work/data/synthetic/raw --output /work/data/synthetic
+```
+
+The seeded generator creates a separate October 2026 order batch with injected missing purchase times, extra duplicate orders, and negative item prices. It reuses a complete target with the same settings. To generate a different batch, choose a new `--destination` and pass that path to the pipeline. Input files and generated outputs stay out of Git.
+
+### CSV and Parquet benchmark
+
+```powershell
+docker compose run --rm lakehouse /work/src/benchmark.py --raw /work/data/raw --output /work/data --runs 3
+Get-Content .\data\orders-format-benchmark.json
+```
+
+The benchmark checks that both formats return the same order-status counts, warms both readers, alternates execution order, and records storage bytes and median query time. It measures one local Spark workload. File-system cache behavior and hardware can affect the results.
+
+### Inspect the latest snapshot
 
 ```powershell
 $latest = Get-Content .\data\latest.json -Raw | ConvertFrom-Json
 Get-Content (Join-Path .\data ($latest.path + '/manifest.json'))
 ```
 
-## Verify with a synthetic batch
+For a synthetic run, use `data/synthetic/latest.json` with `data/synthetic` as the output root. For local Spark, install `requirements.txt` with Python 3.10 or newer and Java 17, then run `spark-submit --master "local[2]" src/pipeline.py --raw data/raw --output data`.
 
-The integration test runs the full pipeline on a small fixture with split payments, multiple items, an orphan order, duplicate item keys, and an invalid price.
+## Verified Run Output
 
-```powershell
-docker compose run --rm lakehouse /work/tests/smoke.py
-py -m unittest discover -s tests -p "test_*.py"
-```
+### Olist baseline
 
-The smoke test checks that order value and payments are not inflated by join fanout, quarantine counts match the fixture, delivery metrics use the right denominator, and replay does not publish a second snapshot. The Python-only tests check input hashing, snapshot publishing, and CSV extraction.
+The first complete Spark run published version 1 snapshot `b79d5ef4193e11e49302ccdf`. These counts are from its saved manifest and output files.
 
-## Run with local PySpark
+| Validation | Result |
+| --- | ---: |
+| Bronze rows across nine source tables | 1,550,922 |
+| Order rows in Bronze and Gold | 99,441 each |
+| Silver quarantined rows across six validated tables | 0 |
+| Gold state-month rows | 565 |
+| Gold seller-month rows | 16,441 |
+| Orders CSV size | 17,654,914 bytes |
+| Bronze orders Parquet data files | 10,456,053 bytes |
+| CSV median scan and aggregation | 0.4231 s |
+| Parquet median scan and aggregation | 0.3041 s |
 
-The repository targets Python 3.10 or later, PySpark 3.5.8, and Java 17 for local use. The Docker path supplies Spark and Java. Use the Docker path on Windows if your local Spark filesystem setup is unavailable.
+Replaying the Olist batch reused the same snapshot. In three timed trials per format, grouping the 99,441 orders by status returned matching results. Parquet used 40.8% less storage and the median workload time was 28.1% lower on this machine.
 
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\spark-submit.cmd --master "local[2]" src/pipeline.py --raw data/raw --output data
-```
+### Synthetic pipeline verification
 
-## Operational scope
+The default generator produced **443,666 rows across six CSVs**, including **100,000 base orders**. Checks against the generated files confirmed **398 extra duplicate orders**, **448 distinct orders with missing purchase timestamps**, and **502 negative item prices**. The missing-timestamp count is at order-ID grain because one affected order has a duplicate input row.
 
-This is a local batch project using partitioned Parquet and Spark. Snapshot publication uses an atomic rename on the same filesystem. Run the pipeline with one fixed input directory per dataset. The latest pointer represents the most recently completed or explicitly replayed batch. Increment `PIPELINE_VERSION` in `src/snapshot.py` when transformation behavior changes and an identical input needs rebuilding.
+The Spark run published snapshot `5441f18e6dd9c79800ccb6bb` in **52.52 seconds**. Silver reconciled all 443,666 input rows.
+
+| Validation | Result |
+| --- | ---: |
+| Silver rows accepted | 439,865 |
+| Silver rows quarantined | 3,801 |
+| Gold order economics rows | 99,155 |
+| Gold state-month rows | 6 |
+| Gold seller-month rows | 150 |
+| Gold customer lifetime value history rows | 88,325 |
+
+The Docker smoke test passed its replay, quarantine, delivery metric, lifetime value, and order-level reconciliation checks.
+
+The three project phases cover Olist ingestion, synthetic data with Gold analytics, and performance benchmarking with documentation.
