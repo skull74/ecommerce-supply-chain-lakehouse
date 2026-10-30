@@ -15,6 +15,8 @@ LOGGER = logging.getLogger(__name__)
 STATES = ("SP", "RJ", "MG", "PR", "RS", "BA")
 CATEGORIES = ("books", "electronics", "home", "sports", "toys")
 START = datetime(2026, 10, 1)
+DEFAULT_ORDERS = 100_000
+DEFAULT_SEED = 202610
 
 
 def brl(cents):
@@ -113,8 +115,8 @@ def generate(destination, orders, seed):
 
 def main():
     parser = argparse.ArgumentParser(description="Generate a repeatable dirty commerce batch.")
-    parser.add_argument("--orders", type=int, default=100_000)
-    parser.add_argument("--seed", type=int, default=202610)
+    parser.add_argument("--orders", type=int, default=DEFAULT_ORDERS)
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--destination", type=Path, default=Path("data/synthetic/raw"))
     args = parser.parse_args()
     if args.orders < 1:

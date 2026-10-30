@@ -61,6 +61,13 @@ def benchmark(spark, raw, output, runs):
     }
 
 
+def write_benchmark(spark, raw, output, runs=3):
+    result = benchmark(spark, raw, output, runs)
+    artifact = output / "orders-format-benchmark.json"
+    artifact.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    LOGGER.info("Wrote benchmark results to %s", artifact)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Compare equivalent CSV and Bronze Parquet reads.")
     parser.add_argument("--raw", type=Path, required=True)
@@ -72,10 +79,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     spark = create_spark()
     try:
-        result = benchmark(spark, args.raw, args.output, args.runs)
-        artifact = args.output / "orders-format-benchmark.json"
-        artifact.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        LOGGER.info("Wrote benchmark results to %s", artifact)
+        write_benchmark(spark, args.raw, args.output, args.runs)
     finally:
         spark.stop()
 

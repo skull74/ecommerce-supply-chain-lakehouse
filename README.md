@@ -42,16 +42,25 @@ docker compose run --rm lakehouse
 
 If the download is blocked, extract the CSVs from the [Olist dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) into `data/raw`. The six required files cover orders, customers, items, payments, products, and sellers. Reviews, geolocation, and category translations are optional Bronze sources.
 
-### Synthetic data and tests
+### Run the synthetic pipeline
 
 ```powershell
-py -m unittest discover -s tests -p "test_*.py"
-docker compose run --rm lakehouse /work/tests/smoke.py
-py src/generate_synthetic.py
-docker compose run --rm lakehouse /work/src/pipeline.py --raw /work/data/synthetic/raw --output /work/data/synthetic
+docker compose run --rm synthetic
+Get-Content .\data\synthetic\orders-format-benchmark.json
 ```
 
-The seeded generator creates a separate October 2026 order batch with injected missing purchase times, extra duplicate orders, and negative item prices. It reuses a complete target with the same settings. To generate a different batch, choose a new `--destination` and pass that path to the pipeline. Input files and generated outputs stay out of Git.
+The `synthetic` service generates the seeded October 2026 CSVs, builds the Spark snapshot, and benchmarks CSV against Bronze Parquet. It exits non-zero if any step fails. The batch contains missing purchase times, duplicate orders, and negative item prices. Repeating the command reuses the same input and snapshot. Input files and generated outputs stay out of Git.
+
+### Automated CI checks
+
+`.github/workflows/ci.yml` runs pytest on every push to `main` using Python 3.11, Java 17, and local Spark. The suite uses tiny fixtures to check Silver schema normalization, duplicate-key rejection, and quarantine routing. CI doesn't need Olist downloads or the full synthetic batch.
+
+```powershell
+docker compose run --rm tests
+docker compose run --rm lakehouse /work/tests/smoke.py
+```
+
+With Python 3.11 and Java 17 configured locally, the same pytest suite can also run with `py -3.11 -m pip install -r requirements.txt -r requirements-dev.txt` followed by `py -3.11 -m pytest -q`.
 
 ### CSV and Parquet benchmark
 

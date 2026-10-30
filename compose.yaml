@@ -14,3 +14,20 @@ services:
       - ./data:/work/data
     entrypoint: ["/opt/spark/bin/spark-submit", "--master", "local[2]"]
     command: ["/work/src/pipeline.py", "--raw", "/work/data/raw", "--output", "/work/data"]
+
+  synthetic:
+    extends:
+      service: lakehouse
+    command: ["/work/src/run_synthetic.py", "--output", "/work/data/synthetic"]
+
+  tests:
+    extends:
+      service: lakehouse
+    entrypoint: ["/bin/sh", "-ec"]
+    volumes:
+      - ./requirements-dev.txt:/work/requirements-dev.txt:ro
+    command:
+      - |
+        python3 -m pip install --disable-pip-version-check --target /tmp/lakehouse-test -r /work/requirements-dev.txt
+        export PYTHONPATH="/tmp/lakehouse-test:/opt/spark/python/lib/pyspark.zip:$$(echo /opt/spark/python/lib/py4j-*-src.zip)"
+        python3 -m pytest -q -p no:cacheprovider
